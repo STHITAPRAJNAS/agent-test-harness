@@ -1,0 +1,86 @@
+{
+  "eval_set_id": "travel_agent_eval",
+  "name": "Travel Orchestrator — Multi-Agent Eval Suite",
+  "criteria": {
+    "tool_trajectory_avg_score": 0.8,
+    "response_match_score": 0.6
+  },
+  "eval_cases": [
+    {
+      "eval_id": "travel_001",
+      "name": "Plan a trip to New York",
+      "tags": ["smoke", "travel", "multi-tool"],
+      "session_input": {
+        "app_name": "travel_orchestrator",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_001",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "I want to fly from London to New York on 2025-08-15. What's the weather like and what flights are available?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "I found flights and weather information for your New York trip." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              { "id": "tu_001a", "name": "get_destination_weather", "args": { "destination": "New York", "travel_date": "2025-08-15" } },
+              { "id": "tu_001b", "name": "search_flights", "args": { "origin": "LHR", "destination": "JFK", "date": "2025-08-15" } }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "travel_002",
+      "name": "Multi-turn: plan then book",
+      "tags": ["travel", "multi-turn", "booking"],
+      "session_input": {
+        "app_name": "travel_orchestrator",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_002a",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "Search for flights from London to Paris on 2025-09-01." }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "I found available flights from London to Paris." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              { "id": "tu_002a", "name": "search_flights", "args": { "origin": "LHR", "destination": "CDG", "date": "2025-09-01" } }
+            ],
+            "intermediate_responses": []
+          }
+        },
+        {
+          "invocation_id": "inv_002b",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "Book the first one for John Smith." }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "Your flight has been booked successfully." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              { "id": "tu_002b", "name": "book_flight", "args": { "passenger_name": "John Smith" } }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    }
+  ]
+}

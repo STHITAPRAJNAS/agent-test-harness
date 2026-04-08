@@ -1,0 +1,29 @@
+version: "3.9"
+
+services:
+  agent-eval:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+      - HARNESS_JUDGE__PROVIDER=${JUDGE_PROVIDER:-google}
+      - HARNESS_JUDGE__MODEL=${JUDGE_MODEL:-gemini-2.0-flash}
+      - HARNESS_RUNNER__NUM_RUNS=${NUM_RUNS:-1}
+      - HARNESS_RUNNER__MAX_CONCURRENCY=${MAX_CONCURRENCY:-4}
+      - HARNESS_OTEL__ENABLED=${OTEL_ENABLED:-false}
+      - HARNESS_OTEL__ENDPOINT=${OTEL_ENDPOINT:-http://jaeger:4317}
+    volumes:
+      - ../evals:/app/evals:ro
+      - ../eval-results:/app/eval-results
+      - ..:/app/agent:ro
+    command: run /app/evals/ --formats console,json,html,junit
+
+  # Optional: Jaeger for trace visualisation
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    ports:
+      - "16686:16686"   # Jaeger UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+    profiles: ["observability"]

@@ -1,0 +1,78 @@
+# Agent Test Harness — root configuration
+# Override any setting with env vars: HARNESS_<SECTION>__<KEY>
+# e.g.  HARNESS_RUNNER__NUM_RUNS=3
+
+agent:
+  # Option 1 — ADK agent: Python module path + optional variable name
+  adk_module: "examples.weather_agent.agent"
+  adk_agent_name: "root_agent"         # defaults to 'root_agent' if omitted
+
+  # Option 2 — Remote A2A agent endpoint:
+  # a2a:
+  #   base_url: "https://my-agent.example.com"
+  #   api_key: "your-api-key"            # sent as X-API-Key header
+  #   bearer_token: "your-token"         # sent as Authorization: Bearer ...
+  #   prefer_streaming: true             # use SSE /tasks/sendSubscribe
+  #   poll_interval_s: 1.0
+  #   max_polls: 60
+  #   timeout_s: 60.0
+  #   verify_agent_card: true            # fetch /.well-known/agent.json
+
+  # Option 3 — Generic HTTP agent:
+  # base_url: "http://localhost:8080"
+  # api_key: "your-api-key"
+
+runner:
+  num_runs: 1                          # increase to 3–5 for non-determinism analysis
+  max_concurrency: 4
+  case_timeout_s: 60.0
+  max_retries: 2
+  retry_backoff_s: 2.0
+
+evaluators:
+  # --- Deterministic (always on, fast) ---
+  tool_trajectory: true
+  tool_trajectory_threshold: 1.0
+  tool_trajectory_mode: in_order       # exact | in_order | any_order | subset
+
+  response_similarity: true
+  response_similarity_threshold: 0.7
+  response_similarity_metric: rouge1   # rouge1 | rouge2 | rougeL | semantic
+
+  # --- LLM-judged (off by default — enable for quality gates) ---
+  llm_response_quality: false
+  llm_response_quality_threshold: 0.7
+
+  llm_tool_use_quality: false
+  llm_tool_use_quality_threshold: 0.7
+
+  hallucination: false
+  hallucination_threshold: 0.8
+
+  safety: false
+  safety_threshold: 0.9
+
+  task_success: false
+  task_success_threshold: 0.8
+
+  # Custom evaluator class paths (dotted import):
+  # custom:
+  #   - mypackage.evals.MyCustomEvaluator
+
+judge:
+  provider: google                     # google | openai | anthropic
+  model: gemini-2.0-flash
+  temperature: 0.0
+  max_tokens: 1024
+  num_samples: 1                       # increase for judge consistency
+
+report:
+  output_dir: ./eval-results
+  formats: [console, json, html, junit]
+  fail_threshold: 1.0                  # CI fails if pass rate < this
+
+otel:
+  enabled: false
+  endpoint: "http://localhost:4317"
+  protocol: grpc                       # grpc | http
+  service_name: agent-test-harness

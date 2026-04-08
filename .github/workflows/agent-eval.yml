@@ -1,0 +1,223 @@
+name: Agent Evaluation CI
+
+on:
+  push:
+    branches: [main, master, "release/**"]
+  pull_request:
+    branches: [main, master]
+  schedule:
+    # Daily regression run at 02:00 UTC
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      eval_tags:
+        description: "Comma-separated eval tags to run (leave blank for all)"
+        required: false
+        default: ""
+      num_runs:
+        description: "Number of runs per eval case (for non-determinism analysis)"
+        required: false
+        default: "1"
+      enable_llm_judge:
+        description: "Enable LLM-as-judge evaluators (requires API key)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # ------------------------------------------------------------------ #
+  # 1. Fast unit tests — always run, no API keys needed                 #
+  # ------------------------------------------------------------------ #
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run unit tests
+        run: pytest tests/unit/ -v --tb=short --timeout=30
+          -m "not integration"
+          --junitxml=eval-results/junit-unit-tests.xml
+
+      - name: Upload unit test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-results
+          path: eval-results/junit-unit-tests.xml
+
+  # ------------------------------------------------------------------ #
+  # 2. Smoke eval — deterministic evals with mock adapters              #
+  # ------------------------------------------------------------------ #
+  smoke-eval:
+    name: Smoke Eval (Deterministic)
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run smoke evals (weather agent)
+        run: |
+          pytest examples/weather_agent/test_weather_agent.py \
+            -v --tb=short --timeout=60 \
+            --junitxml=eval-results/junit-smoke-evals.xml
+
+      - name: Upload smoke eval results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-eval-results
+          path: eval-results/
+
+  # ------------------------------------------------------------------ #
+  # 3. Integration eval — real ADK + Gemini API (main branch only)     #
+  # ------------------------------------------------------------------ #
+  integration-eval:
+    name: Integration Eval (Real ADK)
+    runs-on: ubuntu-latest
+    needs: smoke-eval
+    # Only run on main/master or when manually triggered with API key
+    if: |
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+      && secrets.GOOGLE_API_KEY != ''
+    env:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      HARNESS_JUDGE__PROVIDER: google
+      HARNESS_JUDGE__MODEL: gemini-2.0-flash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies (with ADK)
+        run: pip install -e ".[adk,dev]"
+
+      - name: Run integration evals
+        run: |
+          TAGS="${{ github.event.inputs.eval_tags || 'smoke' }}"
+          NUM_RUNS="${{ github.event.inputs.num_runs || '1' }}"
+          LLM_JUDGE="${{ github.event.inputs.enable_llm_judge || 'false' }}"
+
+          JUDGE_FLAG=""
+          if [ "$LLM_JUDGE" = "true" ]; then
+            JUDGE_FLAG="--llm-judge"
+          fi
+
+          agent-eval run examples/weather_agent/evals/ \
+            --agent examples.weather_agent.agent \
+            --num-runs "$NUM_RUNS" \
+            --tags "$TAGS" \
+            --formats "console,json,html,junit" \
+            --output-dir eval-results/ \
+            --fail-threshold 0.8 \
+            $JUDGE_FLAG
+
+      - name: Upload integration eval results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-eval-results
+          path: eval-results/
+
+      - name: Publish test results
+        uses: EnricoMi/publish-unit-test-result-action@v2
+        if: always()
+        with:
+          files: eval-results/junit-eval-latest.xml
+          comment_title: "Agent Evaluation Results"
+
+      - name: Upload HTML report as GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: eval-results/
+
+  # ------------------------------------------------------------------ #
+  # 4. Multi-agent eval                                                 #
+  # ------------------------------------------------------------------ #
+  multi-agent-eval:
+    name: Multi-Agent Eval
+    runs-on: ubuntu-latest
+    needs: smoke-eval
+    if: |
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+      && secrets.GOOGLE_API_KEY != ''
+    env:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e ".[adk,dev]"
+
+      - name: Run multi-agent evals
+        run: |
+          agent-eval run examples/multi_agent/evals/ \
+            --agent examples.multi_agent.agent \
+            --formats "console,json,junit" \
+            --output-dir eval-results/multi-agent/ \
+            --fail-threshold 0.7
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: multi-agent-eval-results
+          path: eval-results/multi-agent/
+
+  # ------------------------------------------------------------------ #
+  # 5. Linting & type checking                                         #
+  # ------------------------------------------------------------------ #
+  lint:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dev dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check harness/ tests/
+
+      - name: Ruff format check
+        run: ruff format --check harness/ tests/
+
+      - name: Mypy type check
+        run: mypy harness/ --ignore-missing-imports
+        continue-on-error: true  # Type errors are warnings for now

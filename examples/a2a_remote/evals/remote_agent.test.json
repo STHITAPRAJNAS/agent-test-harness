@@ -1,0 +1,108 @@
+{
+  "eval_set_id": "a2a_remote_eval",
+  "name": "Remote A2A Agent — Eval Suite",
+  "criteria": {
+    "tool_trajectory_avg_score": 0.8,
+    "response_match_score": 0.6
+  },
+  "eval_cases": [
+    {
+      "eval_id": "a2a_001",
+      "name": "Basic question answering",
+      "tags": ["smoke", "a2a"],
+      "session_input": {
+        "app_name": "remote_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_001",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "What is the capital of France?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "The capital of France is Paris." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "a2a_002",
+      "name": "Tool-using remote agent",
+      "tags": ["a2a", "tool-use"],
+      "session_input": {
+        "app_name": "remote_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_002",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "Search for the latest news about AI." }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "Here are the latest AI news articles." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              { "id": "tu_002", "name": "search_news", "args": { "query": "AI" } }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "a2a_003",
+      "name": "Multi-turn remote session",
+      "tags": ["a2a", "multi-turn"],
+      "session_input": {
+        "app_name": "remote_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_003a",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "My name is Alice." }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "Nice to meet you, Alice!" }]
+          },
+          "intermediate_data": {
+            "tool_uses": [],
+            "intermediate_responses": []
+          }
+        },
+        {
+          "invocation_id": "inv_003b",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "What is my name?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "Your name is Alice." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    }
+  ]
+}

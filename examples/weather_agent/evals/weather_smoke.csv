@@ -1,0 +1,6 @@
+eval_id,user_input,expected_output,expected_tools,tags
+smoke_001,What is the weather in London?,The weather in London is cloudy and 15°C.,get_current_weather,smoke
+smoke_002,Weather in Tokyo?,Tokyo is sunny at 22°C.,get_current_weather,smoke
+smoke_003,Give me a 3 day forecast for Sydney.,,get_weather_forecast,smoke
+smoke_004,What temperature is it in New York in Fahrenheit?,New York is 64°F.,get_current_weather,smoke
+smoke_005,Will it rain in London tomorrow?,,get_weather_forecast,smoke

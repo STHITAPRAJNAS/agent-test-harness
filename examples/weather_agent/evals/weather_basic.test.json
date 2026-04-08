@@ -1,0 +1,184 @@
+{
+  "eval_set_id": "weather_agent_basic",
+  "name": "Weather Agent — Basic Eval Suite",
+  "criteria": {
+    "tool_trajectory_avg_score": 1.0,
+    "response_match_score": 0.7
+  },
+  "eval_cases": [
+    {
+      "eval_id": "weather_001",
+      "name": "Current weather single city",
+      "tags": ["smoke", "weather", "single-turn"],
+      "session_input": {
+        "app_name": "weather_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_001",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "What is the current weather in London?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "The current weather in London is 15°C and cloudy with 75% humidity." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              { "id": "tu_001", "name": "get_current_weather", "args": { "city": "London" } }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "weather_002",
+      "name": "Weather in Fahrenheit",
+      "tags": ["weather", "unit-conversion"],
+      "session_input": {
+        "app_name": "weather_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_002",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "What's the temperature in Tokyo in Fahrenheit?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "The current temperature in Tokyo is 72°F and sunny." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "id": "tu_002",
+                "name": "get_current_weather",
+                "args": { "city": "Tokyo", "unit": "fahrenheit" }
+              }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "weather_003",
+      "name": "3-day forecast",
+      "tags": ["weather", "forecast", "smoke"],
+      "session_input": {
+        "app_name": "weather_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_003",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "Give me a 3-day forecast for Sydney." }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "Here is the 3-day forecast for Sydney." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "id": "tu_003",
+                "name": "get_weather_forecast",
+                "args": { "city": "Sydney", "days": 3 }
+              }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "weather_004",
+      "name": "Multi-turn: weather then forecast",
+      "tags": ["weather", "multi-turn"],
+      "session_input": {
+        "app_name": "weather_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_004a",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "What's the weather in New York?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "New York is currently 18°C and partly cloudy." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              { "id": "tu_004a", "name": "get_current_weather", "args": { "city": "New York" } }
+            ],
+            "intermediate_responses": []
+          }
+        },
+        {
+          "invocation_id": "inv_004b",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "What about the forecast for the next 5 days?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "Here is the 5-day forecast for New York." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "id": "tu_004b",
+                "name": "get_weather_forecast",
+                "args": { "city": "New York", "days": 5 }
+              }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "weather_005",
+      "name": "Unknown city — graceful degradation",
+      "tags": ["weather", "edge-case"],
+      "session_input": {
+        "app_name": "weather_agent",
+        "user_id": "test_user",
+        "state": {}
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_005",
+          "user_content": {
+            "role": "user",
+            "parts": [{ "text": "What's the weather in Atlantis?" }]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [{ "text": "I found weather data for Atlantis." }]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              { "id": "tu_005", "name": "get_current_weather", "args": { "city": "Atlantis" } }
+            ],
+            "intermediate_responses": []
+          }
+        }
+      ]
+    }
+  ]
+}
