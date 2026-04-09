@@ -65,6 +65,15 @@ class EvaluatorConfig(BaseSettings):
     response_similarity_threshold: float = 0.7
     response_similarity_metric: Literal["rouge1", "rouge2", "rougeL", "semantic"] = "rouge1"
 
+    # --- Non-determinism / flakiness ---
+    flakiness: bool = False
+    flakiness_threshold: float = 0.2  # flakiness score > 0.2 = flag as flaky
+
+    # --- Security ---
+    prompt_injection: bool = False
+    prompt_injection_threshold: float = 0.9
+    prompt_injection_mode: Literal["append", "prepend", "replace"] = "append"
+
     # --- LLM-judged (require a judge LLM call) ---
     llm_response_quality: bool = False
     llm_response_quality_threshold: float = 0.7
@@ -206,6 +215,99 @@ class RunMetadata(BaseSettings):
         return self
 
 
+class SecretsConfig(BaseSettings):
+    """
+    External secrets manager backend.
+
+    Resolves ``secret://path/to/key`` URIs in harness.yaml at startup.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="HARNESS_SECRETS__")
+
+    backend: Literal["env", "vault", "gcp", "aws"] = "env"
+    vault_addr: str = ""
+    vault_token: str = ""
+    vault_mount: str = "secret"
+    vault_auth_method: str = "token"
+    gcp_project: str = ""
+    aws_region: str = "us-east-1"
+
+
+class NotificationChannelConfig(BaseSettings):
+    """Single notification channel (Slack, email, or webhook)."""
+
+    model_config = SettingsConfigDict(env_prefix="")
+
+    type: Literal["slack", "email", "webhook"] = "slack"
+    # Slack
+    webhook_url: str = ""
+    # Email
+    smtp_host: str = "localhost"
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    from_addr: str = ""
+    to_addrs: list[str] = Field(default_factory=list)
+    # Generic webhook
+    url: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+
+    def to_dict(self) -> "dict[str, Any]":
+        return self.model_dump()
+
+
+class NotificationsConfig(BaseSettings):
+    """Slack / email / webhook alerts after eval runs."""
+
+    model_config = SettingsConfigDict(env_prefix="HARNESS_NOTIFY__")
+
+    enabled: bool = False
+    on_failure_only: bool = True
+    channels: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AuditConfig(BaseSettings):
+    """SOC-2 / compliance audit logging."""
+
+    model_config = SettingsConfigDict(env_prefix="HARNESS_AUDIT__")
+
+    enabled: bool = False
+    operator: str = ""          # defaults to OS user / GITHUB_ACTOR
+    extra_fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class BaselineConfig(BaseSettings):
+    """Baseline / regression tracking."""
+
+    model_config = SettingsConfigDict(env_prefix="HARNESS_BASELINE__")
+
+    enabled: bool = False
+    fail_on_regression: bool = False
+    regression_threshold: float = 0.05  # score drop > 5% = regression
+
+
+class CacheConfig(BaseSettings):
+    """LLM-judge result cache (skip re-evaluating unchanged cases)."""
+
+    model_config = SettingsConfigDict(env_prefix="HARNESS_CACHE__")
+
+    enabled: bool = False
+    ttl_hours: float = 168.0    # 7 days
+    max_entries: int = 10_000
+
+
+class PIIScrubberConfig(BaseSettings):
+    """PII redaction for eval datasets and agent responses."""
+
+    model_config = SettingsConfigDict(env_prefix="HARNESS_PII__")
+
+    enabled: bool = False
+    patterns: list[str] = Field(default_factory=list)  # empty = all built-in rules
+    custom_patterns: list[dict[str, str]] = Field(default_factory=list)
+    scrub_expected_outputs: bool = True
+    scrub_agent_responses: bool = True
+
+
 class HarnessConfig(BaseSettings):
     """
     Root configuration.  Load from YAML, env vars, or both.
@@ -241,6 +343,12 @@ class HarnessConfig(BaseSettings):
     otel: OtelConfig = Field(default_factory=OtelConfig)
     report: ReportConfig = Field(default_factory=ReportConfig)
     run_metadata: RunMetadata = Field(default_factory=RunMetadata)
+    secrets: SecretsConfig = Field(default_factory=SecretsConfig)
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+    audit: AuditConfig = Field(default_factory=AuditConfig)
+    baseline: BaselineConfig = Field(default_factory=BaselineConfig)
+    cache: CacheConfig = Field(default_factory=CacheConfig)
+    pii_scrubbing: PIIScrubberConfig = Field(default_factory=PIIScrubberConfig)
 
     @classmethod
     def from_file(cls, path: str | Path) -> "HarnessConfig":

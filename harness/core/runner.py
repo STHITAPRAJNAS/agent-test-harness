@@ -60,6 +60,7 @@ class HarnessRunner:
         self.config = config or HarnessConfig.discover()
         self._evaluators: list[BaseEvaluator] | None = None
         self._agent_adapter: Any = None
+        self._eval_cache: Any = None  # harness.core.cache.EvalCache | None
 
     @classmethod
     def from_config(cls, path: str) -> "HarnessRunner":
@@ -118,9 +119,36 @@ class HarnessRunner:
 
         return await self.run(merged)
 
+    def _get_cache(self) -> "Any | None":
+        """Return the EvalCache instance, lazily initialised."""
+        if not self.config.cache.enabled:
+            return None
+        if self._eval_cache is None:
+            from harness.core.cache import EvalCache
+            self._eval_cache = EvalCache(
+                output_dir=self.config.report.output_dir,
+                ttl_hours=self.config.cache.ttl_hours,
+                max_entries=self.config.cache.max_entries,
+            )
+        return self._eval_cache
+
     async def run(self, dataset: EvalDataset) -> HarnessReport:
         """Run the full evaluation suite and return a HarnessReport."""
         self._setup_otel()
+
+        # PII scrubbing — redact dataset before it touches any external system
+        if self.config.pii_scrubbing.enabled:
+            from harness.core.pii_scrubber import PIIScrubber
+            pii_cfg = self.config.pii_scrubbing
+            scrubber = PIIScrubber(
+                enabled_patterns=pii_cfg.patterns or None,
+                custom_patterns=pii_cfg.custom_patterns,
+                scrub_expected_outputs=pii_cfg.scrub_expected_outputs,
+                scrub_agent_responses=pii_cfg.scrub_agent_responses,
+            )
+            dataset = scrubber.scrub_dataset(dataset)
+            logger.info("PII scrubbing applied to dataset %s", dataset.eval_set_id)
+
         evaluators = self._build_evaluators()
         adapter = self._build_adapter()
 
@@ -163,7 +191,55 @@ class HarnessRunner:
             eval_run.finished_at = datetime.now(timezone.utc)
 
         report = HarnessReport(eval_run=eval_run)
+
+        # Baseline comparison
+        if self.config.baseline.enabled:
+            from harness.core.baseline import BaselineStore
+            bl_cfg = self.config.baseline
+            store = BaselineStore(
+                output_dir=self.config.report.output_dir,
+                fail_on_regression=bl_cfg.fail_on_regression,
+                regression_threshold=bl_cfg.regression_threshold,
+            )
+            if store.exists:
+                regression_report = store.compare(report)
+                logger.info(regression_report.summary())
+                report.eval_run.metadata["baseline_comparison"] = {
+                    "regressions": len(regression_report.regressions),
+                    "improvements": len(regression_report.improvements),
+                    "has_regressions": regression_report.has_regressions,
+                }
+                if bl_cfg.fail_on_regression and regression_report.has_regressions:
+                    eval_run.status = EvalStatus.ABORTED
+                    logger.error(
+                        "Baseline regression detected — %d regression(s)",
+                        len(regression_report.regressions),
+                    )
+
         await self._emit_reports(report)
+
+        # Audit logging
+        if self.config.audit.enabled:
+            from harness.core.audit import AuditLogger
+            audit_cfg = self.config.audit
+            audit = AuditLogger(
+                output_dir=self.config.report.output_dir,
+                operator=audit_cfg.operator,
+                extra_fields=audit_cfg.extra_fields,
+            )
+            await audit.log_run(report)
+
+        # Notifications
+        if self.config.notifications.enabled and self.config.notifications.channels:
+            from harness.reporters.notification_reporter import NotificationReporter
+            n_cfg = self.config.notifications
+            notifier = NotificationReporter(
+                channels=n_cfg.channels,
+                on_failure_only=n_cfg.on_failure_only,
+                fail_threshold=self.config.report.fail_threshold,
+            )
+            await notifier.write(report)
+
         return report
 
     def run_sync(self, dataset: EvalDataset) -> HarnessReport:
@@ -263,8 +339,27 @@ class HarnessRunner:
             )
             # Collect metric scores from all evaluators
             active_evaluators = self._filter_evaluators(evaluators, case)
+            cache = self._get_cache()
+            judge_cfg = self.config.judge
             for evaluator in active_evaluators:
                 try:
+                    # Check cache first (only for LLM-judge evaluators that benefit most)
+                    cache_key: str | None = None
+                    if cache is not None:
+                        cache_key = cache.make_key(
+                            eval_case_id=case.eval_id,
+                            response_text=actual_turn.text or "",
+                            evaluator_name=evaluator.name,
+                            judge_model=judge_cfg.model,
+                            judge_provider=judge_cfg.provider,
+                        )
+                        cached = await cache.get(cache_key)
+                        if cached is not None:
+                            from harness.core.models import MetricScore as _MS
+                            tr.metric_scores.extend([_MS(**s) for s in cached])
+                            logger.debug("Cache hit: %s / %s", case.eval_id, evaluator.name)
+                            continue
+
                     scores = await evaluator.evaluate_turn(
                         turn_index=turn_idx,
                         actual=actual_turn,
@@ -272,6 +367,12 @@ class HarnessRunner:
                         case=case,
                     )
                     tr.metric_scores.extend(scores)
+
+                    if cache is not None and cache_key is not None:
+                        await cache.put(
+                            cache_key,
+                            [s.model_dump(mode="json") for s in scores],
+                        )
                 except Exception as exc:
                     logger.warning(
                         "Evaluator %s failed on case %s turn %d: %s",
@@ -396,6 +497,18 @@ class HarnessRunner:
                 TaskSuccessEvaluator(
                     judge_config=self.config.judge,
                     threshold=cfg.task_success_threshold,
+                )
+            )
+        if cfg.flakiness:
+            from harness.evaluators.flakiness import FlakinessEvaluator
+            evaluators.append(FlakinessEvaluator(flakiness_threshold=cfg.flakiness_threshold))
+
+        if cfg.prompt_injection:
+            from harness.evaluators.prompt_injection import PromptInjectionEvaluator
+            evaluators.append(
+                PromptInjectionEvaluator(
+                    threshold=cfg.prompt_injection_threshold,
+                    probe_mode=cfg.prompt_injection_mode,
                 )
             )
 

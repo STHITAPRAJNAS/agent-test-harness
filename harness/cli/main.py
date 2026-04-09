@@ -361,5 +361,262 @@ def init(
     console.print("  Run: [bold]agent-eval run evals/[/bold]")
 
 
+# ---------------------------------------------------------------------------
+# baseline — promote / compare / clear
+# ---------------------------------------------------------------------------
+
+baseline_app = typer.Typer(name="baseline", help="Manage eval baselines for regression detection.")
+app.add_typer(baseline_app)
+
+
+@baseline_app.command("promote")
+def baseline_promote(
+    result_file: Path = typer.Argument(..., help="JSON eval report to promote as new baseline."),
+    output_dir: Optional[Path] = typer.Option(None, "--output-dir", "-o"),
+) -> None:
+    """Promote a passing eval run as the new baseline."""
+    from harness.core.models import HarnessReport
+    from harness.core.baseline import BaselineStore
+
+    raw = json.loads(result_file.read_text(encoding="utf-8"))
+    harness_report = HarnessReport.model_validate(raw)
+
+    out = output_dir or result_file.parent
+    store = BaselineStore(output_dir=out)
+    store.promote(harness_report)
+    console.print(f"[green]✓ Baseline promoted → {store.path}[/green]")
+
+
+@baseline_app.command("compare")
+def baseline_compare(
+    result_file: Path = typer.Argument(..., help="JSON eval report to compare against baseline."),
+    output_dir: Optional[Path] = typer.Option(None, "--output-dir", "-o"),
+    threshold: float = typer.Option(0.05, "--threshold", "-t", help="Regression threshold (score drop)."),
+) -> None:
+    """Compare an eval report against the stored baseline."""
+    from harness.core.models import HarnessReport
+    from harness.core.baseline import BaselineStore
+
+    raw = json.loads(result_file.read_text(encoding="utf-8"))
+    harness_report = HarnessReport.model_validate(raw)
+
+    out = output_dir or result_file.parent
+    store = BaselineStore(output_dir=out, regression_threshold=threshold)
+
+    if not store.exists:
+        console.print("[yellow]No baseline found. Use 'agent-eval baseline promote <report>' to set one.[/yellow]")
+        return
+
+    reg = store.compare(harness_report)
+    console.print(reg.summary())
+    if reg.has_regressions:
+        raise typer.Exit(1)
+
+
+@baseline_app.command("clear")
+def baseline_clear(
+    output_dir: Path = typer.Option(Path("eval-results"), "--output-dir", "-o"),
+) -> None:
+    """Remove the stored baseline."""
+    from harness.core.baseline import BaselineStore
+    store = BaselineStore(output_dir=output_dir)
+    if store.path.exists():
+        store.path.unlink()
+        console.print("[green]Baseline cleared.[/green]")
+    else:
+        console.print("[yellow]No baseline found.[/yellow]")
+
+
+# ---------------------------------------------------------------------------
+# ab-compare — run A/B comparison between two configs
+# ---------------------------------------------------------------------------
+
+
+@app.command("ab-compare")
+def ab_compare(
+    dataset: Path = typer.Argument(..., help="Dataset file to evaluate."),
+    config_a: Path = typer.Option(..., "--config-a", help="harness.yaml for variant A."),
+    config_b: Path = typer.Option(..., "--config-b", help="harness.yaml for variant B."),
+    label_a: str = typer.Option("A", "--label-a", help="Name for variant A."),
+    label_b: str = typer.Option("B", "--label-b", help="Name for variant B."),
+    output_dir: Optional[Path] = typer.Option(None, "--output-dir", "-o"),
+) -> None:
+    """Run an A/B comparison between two agent configurations on the same dataset."""
+    from harness.core.config import HarnessConfig
+    from harness.core.ab_runner import ABRunner
+    from harness.loaders.dataset import DatasetLoader
+
+    cfg_a = HarnessConfig.from_file(config_a)
+    cfg_b = HarnessConfig.from_file(config_b)
+
+    eval_dataset = DatasetLoader.load(dataset)
+    runner = ABRunner(config_a=cfg_a, config_b=cfg_b, label_a=label_a, label_b=label_b)
+
+    result = asyncio.run(runner.run(eval_dataset))
+    console.print(result.summary())
+
+    out = output_dir or Path("eval-results/ab")
+    result.save(out)
+    console.print(f"[green]A/B report saved → {out}/ab-comparison.json[/green]")
+
+    if result.wins_b < result.wins_a:
+        console.print(f"[yellow]WARNING: {label_b} performed worse than {label_a}[/yellow]")
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------
+# scrub — redact PII from a dataset file
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def scrub(
+    dataset: Path = typer.Argument(..., help="Dataset file to scrub."),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Output path (default: <input>-scrubbed.json)."),
+    patterns: Optional[str] = typer.Option(None, "--patterns", help="Comma-separated PII patterns to enable."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report PII findings without writing output."),
+) -> None:
+    """Redact PII from an eval dataset file."""
+    from harness.core.pii_scrubber import PIIScrubber
+    from harness.loaders.dataset import DatasetLoader
+
+    enabled = [p.strip() for p in patterns.split(",")] if patterns else None
+    scrubber = PIIScrubber(enabled_patterns=enabled)
+    ds = DatasetLoader.load(dataset)
+
+    if dry_run:
+        findings = 0
+        for case in ds.eval_cases:
+            for turn in case.conversation:
+                for msg in turn.messages:
+                    hits = scrubber.find_pii(msg.text or "")
+                    if hits:
+                        findings += len(hits)
+                        for h in hits:
+                            console.print(f"  [{h['rule']}] {case.eval_id}: {h['match']!r}")
+        console.print(f"\n[cyan]Found {findings} PII hit(s) (dry-run, no changes written)[/cyan]")
+        return
+
+    clean = scrubber.scrub_dataset(ds)
+    out = output or dataset.with_name(dataset.stem + "-scrubbed.json")
+    out.write_text(json.dumps(clean.model_dump(mode="json"), indent=2), encoding="utf-8")
+    console.print(f"[green]✓ Scrubbed dataset written → {out}[/green]")
+
+
+# ---------------------------------------------------------------------------
+# registry — dataset registry commands
+# ---------------------------------------------------------------------------
+
+registry_app = typer.Typer(name="registry", help="Manage the eval dataset registry.")
+app.add_typer(registry_app)
+
+
+@registry_app.command("register")
+def registry_register(
+    dataset: Path = typer.Argument(..., help="Dataset file to register."),
+    name: Optional[str] = typer.Option(None, "--name", "-n", help="Dataset name (default: file stem)."),
+    version: str = typer.Option("1.0.0", "--version", "-v"),
+    description: str = typer.Option("", "--description", "-d"),
+    tags: Optional[str] = typer.Option(None, "--tags", help="Comma-separated tags."),
+    author: str = typer.Option("", "--author"),
+    note: str = typer.Option("", "--note", help="Change log note."),
+    output_dir: Path = typer.Option(Path("eval-results"), "--output-dir", "-o"),
+) -> None:
+    """Register or update a dataset in the registry."""
+    from harness.core.dataset_registry import DatasetRegistry
+
+    registry = DatasetRegistry(output_dir)
+    ds_name = name or dataset.stem
+    tag_list = [t.strip() for t in tags.split(",")] if tags else []
+
+    entry = registry.register(
+        name=ds_name,
+        path=dataset,
+        version=version,
+        description=description,
+        tags=tag_list,
+        author=author,
+        change_note=note,
+    )
+    console.print(f"[green]✓ Registered '{entry.name}' v{entry.version} (sha256: {entry.sha256[:12]}...)[/green]")
+
+
+@registry_app.command("list")
+def registry_list(
+    output_dir: Path = typer.Option(Path("eval-results"), "--output-dir", "-o"),
+) -> None:
+    """List all registered datasets."""
+    from harness.core.dataset_registry import DatasetRegistry
+
+    registry = DatasetRegistry(output_dir)
+    datasets = registry.list_datasets()
+    if not datasets:
+        console.print("[yellow]No datasets registered. Use 'agent-eval registry register <file>'[/yellow]")
+        return
+    for ds in datasets:
+        console.print(
+            f"  [bold]{ds['name']}[/bold] v{ds['latest_version']}"
+            f"  [dim]{ds['description'] or '—'}[/dim]"
+            f"  tags=[cyan]{','.join(ds['tags']) or 'none'}[/cyan]"
+        )
+
+
+@registry_app.command("verify")
+def registry_verify(
+    name: str = typer.Argument(..., help="Dataset name to verify."),
+    version: Optional[str] = typer.Option(None, "--version", "-v"),
+    output_dir: Path = typer.Option(Path("eval-results"), "--output-dir", "-o"),
+) -> None:
+    """Verify a dataset file against its registered hash."""
+    from harness.core.dataset_registry import DatasetRegistry
+
+    registry = DatasetRegistry(output_dir)
+    entry = registry.get(name, version)
+    if entry is None:
+        console.print(f"[red]Dataset '{name}' not found in registry[/red]")
+        raise typer.Exit(1)
+
+    ok = registry.verify(entry)
+    if ok:
+        console.print(f"[green]✓ Integrity OK: '{entry.name}' v{entry.version}[/green]")
+    else:
+        console.print(f"[red]✗ Integrity FAILED: '{entry.name}' v{entry.version} has been modified[/red]")
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------
+# audit — view audit log
+# ---------------------------------------------------------------------------
+
+audit_app = typer.Typer(name="audit", help="Inspect the eval audit log.")
+app.add_typer(audit_app)
+
+
+@audit_app.command("tail")
+def audit_tail(
+    n: int = typer.Option(20, "--lines", "-n", help="Number of recent records to show."),
+    output_dir: Path = typer.Option(Path("eval-results"), "--output-dir", "-o"),
+) -> None:
+    """Show the most recent audit log records."""
+    from harness.core.audit import AuditLogger
+
+    audit = AuditLogger(output_dir)
+    records = audit.tail(n)
+    if not records:
+        console.print("[yellow]No audit records found.[/yellow]")
+        return
+    for rec in records:
+        status = rec.get("status", "?")
+        color = "green" if status == "completed" else "red"
+        console.print(
+            f"  [{color}]{rec.get('logged_at', '?')[:19]}[/{color}]"
+            f"  [{rec.get('run_id', '?')[:8]}]"
+            f"  {rec.get('event', '?')}"
+            f"  pass_rate={rec.get('pass_rate', 0):.1%}"
+            f"  env={rec.get('environment', '?')}"
+            f"  by={rec.get('operator', '?')}"
+        )
+
+
 if __name__ == "__main__":
     app()

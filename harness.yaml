@@ -44,6 +44,15 @@ evaluators:
   response_similarity_threshold: 0.7
   response_similarity_metric: rouge1
 
+  # --- Non-determinism / flakiness (requires runner.num_runs > 1) ---
+  flakiness: false
+  flakiness_threshold: 0.2          # flakiness score > 0.2 = flagged as flaky
+
+  # --- Security probing ---
+  prompt_injection: false
+  prompt_injection_threshold: 0.9
+  prompt_injection_mode: append     # append | prepend | replace
+
   # --- LLM-judged (set to true and provide judge.api_key to enable) ---
   llm_response_quality: false
   llm_response_quality_threshold: 0.7
@@ -83,3 +92,62 @@ run_metadata:
   agent_version: ""
   git_sha: ""                       # auto-detected if blank
   notes: ""
+
+# ── Enterprise features ───────────────────────────────────────────────────────
+
+# Secrets manager — resolve secret://path/to/key URIs at startup
+secrets:
+  backend: env                      # env | vault | gcp | aws
+  # vault_addr: "https://vault.corp.example.com"
+  # vault_token: ""                 # or env: HARNESS_SECRETS__VAULT_TOKEN
+  # gcp_project: "my-gcp-project"
+  # aws_region: "us-east-1"
+
+# LLM-judge evaluation result cache (skip re-evaluating unchanged inputs)
+cache:
+  enabled: false
+  ttl_hours: 168                    # 7 days; 0 = no TTL
+  max_entries: 10000
+
+# Baseline / regression tracking
+baseline:
+  enabled: false
+  fail_on_regression: false         # set true to break CI on score drops
+  regression_threshold: 0.05       # drop > 5% = regression
+
+# SOC-2 / compliance audit log (append-only JSONL)
+audit:
+  enabled: false
+  operator: ""                      # defaults to OS user / GITHUB_ACTOR env var
+  # extra_fields:
+  #   team: platform
+
+# Slack / email / webhook notifications after eval runs
+notifications:
+  enabled: false
+  on_failure_only: true             # only alert when pass_rate < fail_threshold
+  channels: []
+  # channels:
+  #   - type: slack
+  #     webhook_url: "secret://harness/slack_webhook"
+  #   - type: webhook
+  #     url: "https://hooks.example.com/agent-eval"
+  #     headers:
+  #       Authorization: "Bearer mytoken"
+  #   - type: email
+  #     smtp_host: "smtp.example.com"
+  #     smtp_port: 587
+  #     smtp_user: "ci@example.com"
+  #     smtp_password: "secret://harness/smtp_password"
+  #     from_addr: "ci@example.com"
+  #     to_addrs: ["oncall@example.com"]
+
+# PII scrubbing — redact sensitive data before external judge calls or logging
+pii_scrubbing:
+  enabled: false
+  patterns: []                      # empty = all built-in rules (email, phone, ssn, ...)
+  scrub_expected_outputs: true
+  scrub_agent_responses: true
+  # custom_patterns:
+  #   - pattern: "ACME-\\d{8}"
+  #     placeholder: "<ACME_ID>"
