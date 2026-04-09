@@ -6,8 +6,8 @@ on:
   pull_request:
     branches: [main, master]
   schedule:
-    # Daily regression run at 02:00 UTC
-    - cron: "0 2 * * *"
+    # Daily regression run at 05:00 UTC
+    - cron: "0 5 * * *"
   workflow_dispatch:
     inputs:
       eval_tags:
