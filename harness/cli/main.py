@@ -35,7 +35,7 @@ console = Console()
 
 @app.command()
 def run(
-    dataset: Path = typer.Argument(..., help="Path to eval dataset file or directory."),
+    dataset: Optional[Path] = typer.Argument(None, help="Dataset file or directory (omit to use datasets.sources in harness.yaml)."),
     config: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to harness.yaml config."),
     # ADK agent
     agent_module: Optional[str] = typer.Option(None, "--agent", "-a", help="Python module path of ADK agent."),
@@ -104,29 +104,39 @@ def run(
         cfg.judge.provider = judge_provider  # type: ignore[assignment]
         cfg.judge.model = judge_model
 
-    # Load dataset
-    try:
-        eval_dataset = DatasetLoader.load(dataset)
-    except Exception as exc:
-        console.print(f"[red]Error loading dataset: {exc}[/red]")
-        raise typer.Exit(1)
-
-    # Filter by tags
-    if tags:
-        tag_list = [t.strip() for t in tags.split(",")]
-        for tag in tag_list:
-            eval_dataset = eval_dataset.filter_by_tag(tag)
-
-    console.print(f"[cyan]Loaded {len(eval_dataset)} eval cases from {dataset}[/cyan]")
-
-    # Run
     runner = HarnessRunner(cfg)
-    report = asyncio.run(runner.run(eval_dataset))
+
+    # ── Dataset resolution ────────────────────────────────────────────
+    # Priority: CLI arg > harness.yaml datasets.sources > error
+    if dataset:
+        try:
+            eval_dataset = DatasetLoader.load(dataset)
+        except Exception as exc:
+            console.print(f"[red]Error loading dataset: {exc}[/red]")
+            raise typer.Exit(1)
+
+        # Apply CLI tag/id filters
+        if tags:
+            for tag in (t.strip() for t in tags.split(",")):
+                eval_dataset = eval_dataset.filter_by_tag(tag)
+
+        console.print(f"[cyan]Loaded {len(eval_dataset)} eval cases from {dataset}[/cyan]")
+        report = asyncio.run(runner.run(eval_dataset))
+    else:
+        # Zero-argument mode: datasets declared in harness.yaml
+        if not cfg.datasets.sources:
+            console.print(
+                "[red]No dataset specified. Either pass a path argument or declare "
+                "'datasets.sources' in harness.yaml.[/red]"
+            )
+            raise typer.Exit(1)
+        console.print("[cyan]Using datasets declared in harness.yaml[/cyan]")
+        report = asyncio.run(runner.run_from_config())
 
     # Exit code
     if report.eval_run.pass_rate < fail_threshold:
         console.print(
-            f"[red]Pass rate {report.eval_run.pass_rate:.1%} is below "
+            f"[red]Pass rate {report.eval_run.pass_rate:.1%} < "
             f"fail threshold {fail_threshold:.1%}[/red]"
         )
         raise typer.Exit(1)

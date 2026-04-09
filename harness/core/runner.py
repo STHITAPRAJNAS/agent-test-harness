@@ -69,16 +69,73 @@ class HarnessRunner:
     # Public API
     # ------------------------------------------------------------------
 
+    async def run_from_config(self) -> HarnessReport:
+        """
+        Zero-argument entry point: datasets are declared in harness.yaml.
+
+        Usage::
+
+            runner = HarnessRunner.from_config("harness.yaml")
+            report = await runner.run_from_config()
+
+        Or from CLI (no arguments needed)::
+
+            agent-eval run
+        """
+        from harness.loaders.dataset import DatasetLoader
+
+        ds_cfg = self.config.datasets
+        if not ds_cfg.sources:
+            raise ValueError(
+                "No dataset sources declared in harness.yaml under 'datasets.sources'. "
+                "Either add sources or pass a dataset directly to runner.run(dataset)."
+            )
+
+        all_cases = []
+        for source in ds_cfg.sources:
+            path = source.get("path")
+            if not path:
+                continue
+            ds = DatasetLoader.load(path)
+            # Apply per-source tag filter
+            source_tags = source.get("tags", [])
+            if source_tags:
+                for tag in source_tags:
+                    ds = ds.filter_by_tag(tag)
+            all_cases.extend(ds.eval_cases)
+
+        merged = EvalDataset(
+            eval_set_id="config_driven_run",
+            eval_cases=all_cases,
+        )
+
+        # Apply global filters from config
+        if ds_cfg.filter_tags:
+            for tag in ds_cfg.filter_tags:
+                merged = merged.filter_by_tag(tag)
+        if ds_cfg.filter_ids:
+            merged = merged.filter_by_ids(ds_cfg.filter_ids)
+
+        return await self.run(merged)
+
     async def run(self, dataset: EvalDataset) -> HarnessReport:
         """Run the full evaluation suite and return a HarnessReport."""
         self._setup_otel()
         evaluators = self._build_evaluators()
         adapter = self._build_adapter()
 
+        meta = self.config.run_metadata
         eval_run = EvalRun(
             dataset_id=dataset.eval_set_id,
             status=EvalStatus.RUNNING,
             config_snapshot=self.config.model_dump(mode="json", exclude={"agent": {"agent_factory"}}),
+            metadata={
+                "environment": meta.environment,
+                "agent_version": meta.agent_version,
+                "git_sha": meta.git_sha,
+                "notes": meta.notes,
+                **meta.extra,
+            },
         )
 
         logger.info(
@@ -424,6 +481,7 @@ class HarnessRunner:
         from harness.reporters.json_reporter import JsonReporter
         from harness.reporters.html_reporter import HtmlReporter
         from harness.reporters.junit_reporter import JUnitReporter
+        from harness.reporters.index_reporter import IndexReporter
 
         reporter_map = {
             "console": ConsoleReporter,
@@ -438,6 +496,12 @@ class HarnessRunner:
                     await cls(self.config.report).write(report)
                 except Exception as exc:
                     logger.warning("Reporter %s failed: %s", fmt, exc)
+
+        # Always update the persistent index (regardless of format list)
+        try:
+            await IndexReporter(self.config.report).write(report)
+        except Exception as exc:
+            logger.warning("Index reporter failed: %s", exc)
 
     # ------------------------------------------------------------------
     # OpenTelemetry
